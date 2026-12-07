@@ -3,6 +3,22 @@ export TERM=xterm
 export DEVICE=$(bashio::config 'Inverter_device')
 export LOG_LEVEL=$(bashio::config 'Log_level')
 
+# Point the poller at the configured device: /dev/hidraw0 for the inverter's own USB
+# port, or a serial adapter such as /dev/serial/by-id/usb-...-port0 or /dev/ttyUSB1.
+if grep -q '^device=' /etc/inverter/inverter.conf; then
+    sed -i "s|^device=.*|device=${DEVICE}|" /etc/inverter/inverter.conf
+else
+    echo "device=${DEVICE}" >> /etc/inverter/inverter.conf
+fi
+bashio::log.info "Inverter device: ${DEVICE}"
+case "${DEVICE}" in
+    */hidraw*) ;;
+    *) bashio::log.info "Serial device: using 2400 baud, 8N1" ;;
+esac
+if [ ! -e "${DEVICE}" ]; then
+    bashio::log.warning "${DEVICE} does not exist (yet). Check the cable is plugged in and the path is right; the add-on keeps retrying."
+fi
+
 # MQTT connection: use add-on options if a username is set, otherwise use the
 # credentials provided by the Mosquitto add-on (mqtt service).
 if bashio::config.has_value 'MQTT_USERNAME'; then
@@ -33,4 +49,4 @@ watch -n 300 '/opt/inverter-mqtt/mqtt-init.sh > /dev/null 2>&1 ' &
 /opt/inverter-mqtt/mqtt-subscriber.sh  &
 
 # execute exactly every 30 seconds...
-watch -n 30 '/opt/inverter-mqtt/mqtt-push.sh > /dev/null 2>&1; ls -lsa /dev/hidraw? '
+watch -n 30 '/opt/inverter-mqtt/mqtt-push.sh > /dev/null 2>&1; ls -lsa "$DEVICE" '

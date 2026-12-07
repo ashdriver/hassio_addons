@@ -8,6 +8,8 @@
 #include "main.h"
 
 #include <termios.h>
+#include <cerrno>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 
@@ -111,24 +113,32 @@ bool cInverter::query(const char *cmd, int replysize) {
         return false;
     }
 
+    // One command at a time: the 30s poll and mode commands from Home Assistant run as
+    // separate processes, and on a serial port they share a single input queue.
+    flock(fd, LOCK_EX);
 
-    // Once connected, set the baud rate and other serial config (Don't rely on this being correct on the system by default...)
-    speed_t baud = B2400;
 
-    // Speed settings (in this case, 2400 8N1)
-    struct termios settings;
-    tcgetattr(fd, &settings);
-
-    cfsetospeed(&settings, baud);      // baud rate
-    settings.c_cflag &= ~PARENB;       // no parity
-    settings.c_cflag &= ~CSTOPB;       // 1 stop bit
-    settings.c_cflag &= ~CSIZE;
-    settings.c_cflag |= CS8 | CLOCAL;  // 8 bits
-    // settings.c_lflag = ICANON;         // canonical mode
-    settings.c_oflag &= ~OPOST;        // raw output
-
-    tcsetattr(fd, TCSANOW, &settings); // apply the settings
-    tcflush(fd, TCOFLUSH);
+    // Serial ports (ttyUSB/ttyS/ttyACM) need 2400 8N1 in fully raw mode, otherwise the
+    // line discipline echoes, buffers lines and turns the reply's 0x0d into 0x0a.
+    // hidraw devices are not ttys and need none of this.
+    if (isatty(fd)) {
+        struct termios settings;
+        if (tcgetattr(fd, &settings) == 0) {
+            cfmakeraw(&settings);              // no echo, no line buffering, no CR/LF translation
+            cfsetispeed(&settings, B2400);
+            cfsetospeed(&settings, B2400);
+            settings.c_cflag &= ~(PARENB | CSTOPB | CSIZE | CRTSCTS);
+            settings.c_cflag |= CS8 | CLOCAL | CREAD;  // 8N1, ignore modem lines, enable receiver
+            settings.c_iflag &= ~(IXON | IXOFF | IXANY);
+            settings.c_cc[VMIN] = 0;
+            settings.c_cc[VTIME] = 0;
+            if (tcsetattr(fd, TCSANOW, &settings) != 0)
+                lprintf("INVERTER: Unable to configure serial port %s (errno=%d %s)", this->device.data(), errno, strerror(errno));
+        } else {
+            lprintf("INVERTER: Unable to read serial port settings for %s (errno=%d %s)", this->device.data(), errno, strerror(errno));
+        }
+        tcflush(fd, TCIOFLUSH);            // drop stale bytes from an earlier, timed-out reply
+    }
 
     // ---------------------------------------------------------------
 
@@ -148,7 +158,7 @@ bool cInverter::query(const char *cmd, int replysize) {
 
     do {
         n = read(fd, (void*)buf+i, replysize-i);
-        if (n < 0) {
+        if (n <= 0) {   // 0 = nothing yet, or the serial adapter was unplugged
             if (time(NULL) - started > 2) {
                 lprintf("INVERTER: %s read timeout", cmd);
                 break;

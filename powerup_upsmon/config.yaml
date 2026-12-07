@@ -1,12 +1,13 @@
 name: "Powerup USB monitor"
-description: "Monitor Direct USB connection for UPS data"
-version: "1.1.9"
+description: "Monitor the inverter over its USB port (hidraw) or an RS232-to-USB serial cable (ttyUSB)"
+version: "1.2.0"
 slug: "powerup_upsmon"
 init: false
 startup: application
 boot: auto
 services:
   - "mqtt:need"
+uart: true
 devices:
   - "/dev/hidraw0"
   - "/dev/hidraw1"
